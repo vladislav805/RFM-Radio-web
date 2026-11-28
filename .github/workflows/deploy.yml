@@ -1,0 +1,72 @@
+name: Deploy website
+
+on:
+  push:
+    branches: [master]
+
+concurrency:
+  group: rfm-radio-web-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: ghcr.io/vladislav805/rfm-radio-web
+  SERVER_PATH: /home/vlad805/services/rfm-radio-web
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Test
+        run: make test
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish image
+        uses: docker/build-push-action@v7.2.0
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Set up SSH
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_KEY }}
+
+      - name: Prepare deployment
+        env:
+          SSH_SERVER: ${{ secrets.SSH_SERVER }}
+        run: |
+          install -d -m 700 ~/.ssh
+          ssh-keyscan -T 10 -H -t ed25519 "${SSH_SERVER#*@}" >> ~/.ssh/known_hosts 2>/dev/null
+          RFM_IMAGE_TAG="sha-$GITHUB_SHA" docker compose -p rfm-radio-web config > "$RUNNER_TEMP/compose.next.yaml"
+          scp -o BatchMode=yes "$RUNNER_TEMP/compose.next.yaml" deploy/update-container.sh "$SSH_SERVER:$SERVER_PATH/"
+
+      - name: Deploy
+        env:
+          SSH_SERVER: ${{ secrets.SSH_SERVER }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" |
+            ssh -T -o BatchMode=yes "$SSH_SERVER" "cd '$SERVER_PATH' && bash update-container.sh '$GITHUB_ACTOR'"

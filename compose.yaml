@@ -1,0 +1,11 @@
+services:
+  web:
+    image: ghcr.io/vladislav805/rfm-radio-web:${RFM_IMAGE_TAG:-latest}
+    ports:
+      - "127.0.0.1:17128:8080"
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
